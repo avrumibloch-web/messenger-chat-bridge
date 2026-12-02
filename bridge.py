@@ -157,8 +157,8 @@ class Crypto:
         await self.synced_once.wait()
         self.verified = await self.is_cross_signed()
         if not self.verified:
-            log.warning("This bridge device is NOT verified - run setup_bridge.py with your "
-                        "recovery key, or other people's apps may stop sending it keys.")
+            log.warning("This bridge device is NOT verified - run  messenger-chat-bridge recovery  "
+                        "(or setup_bridge.py --recovery-only) with your recovery key, or other people's apps may stop sending it keys.")
         if self.backup_pk:
             n = await self.restore_backup()
             log.info("key backup: %d new room keys imported", n)
