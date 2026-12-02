@@ -25,6 +25,24 @@ case "${1:-help}" in
     as_owner env MCB_HOME="$DIR" "$DIR/venv/bin/python" "$APP/setup_bridge.py" --recovery-only || true
     $SUDO systemctl start "$SVC"
     ;;
+  new-account)
+    # Serve a different Matrix account. The old account's login and keys are
+    # kept in state.<date>, untouched; only the address/port carry over.
+    $SUDO systemctl stop "$SVC"
+    BAK="$DIR/state.$(date +%Y%m%d-%H%M%S)"
+    as_owner mv "$DIR/state" "$BAK"
+    as_owner mkdir -m 700 "$DIR/state"
+    as_owner cp "$BAK/config.json" "$DIR/state/config.json"
+    if as_owner env MCB_HOME="$DIR" "$DIR/venv/bin/python" "$APP/setup_bridge.py"; then
+        $SUDO systemctl start "$SVC"
+        echo "Now serving the new account. The old one's data is in $BAK"
+    else
+        as_owner rm -rf "$DIR/state"
+        as_owner mv "$BAK" "$DIR/state"
+        $SUDO systemctl start "$SVC"
+        echo "Setup did not finish - back to the previous account."
+    fi
+    ;;
   update)
     curl -fsSL "https://raw.githubusercontent.com/avrumibloch-web/messenger-chat-bridge/main/install.sh" | bash
     ;;
@@ -49,6 +67,7 @@ case "${1:-help}" in
 messenger-chat-bridge status        is it running, verified, how many keys
 messenger-chat-bridge logs [N]      last N log lines
 messenger-chat-bridge recovery      enter your recovery key (verify device, unlock backup)
+messenger-chat-bridge new-account   switch the bridge to a different Matrix account
 messenger-chat-bridge update        fetch the newest version and restart
 messenger-chat-bridge restart
 messenger-chat-bridge rollback-old  switch back to the old Chat App bridge

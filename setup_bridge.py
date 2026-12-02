@@ -67,6 +67,28 @@ async def login(http, hs, user, password):
     return {"user_id": d["user_id"], "device_id": d["device_id"], "access_token": d["access_token"]}
 
 
+def normalize_user(user):
+    """Like the watch app: a bare username means matrix.org."""
+    user = user.strip()
+    if not user.startswith("@"):
+        user = "@" + user
+    if ":" not in user:
+        user += ":matrix.org"
+    return user
+
+
+def discover_homeserver(user):
+    """The client API address for this Matrix ID, from its .well-known."""
+    import urllib.request
+    domain = user.split(":", 1)[1]
+    try:
+        with urllib.request.urlopen("https://%s/.well-known/matrix/client" % domain, timeout=10) as r:
+            base = json.load(r)["m.homeserver"]["base_url"]
+            return base.rstrip("/")
+    except Exception:
+        return "https://" + domain
+
+
 def import_old(old_dir):
     """Take over an older bridge's device: its login and its key store."""
     with open(os.path.join(old_dir, "credentials.json")) as f:
@@ -108,14 +130,22 @@ async def verify_and_backup(cfg, creds, recovery_file, skip_recovery):
         ad = hs + "/_matrix/client/v3/user/%s/account_data/" % quote(uid, safe="")
         st, d = await http_json(http, "GET", ad + "m.secret_storage.default_key", tok)
         if st != 200:
-            sys.exit("This account has no recovery key set up (no secret storage). In Element: "
-                     "Settings > Security > set up Secure Backup, then run this again.")
+            print("\nThis account has no recovery key set up yet, so the bridge cannot verify\n"
+                  "itself or read older messages. It still works for new messages, but newer\n"
+                  "apps may refuse to send keys to an unverified device. Best: in Element,\n"
+                  "Settings > Encryption > set up Recovery, then run:  messenger-chat-bridge recovery")
+            await c.close()
+            return
         key_id = d["key"]
         st, info = await http_json(http, "GET", ad + "m.secret_storage.key." + key_id, tok)
         if st != 200:
             sys.exit("Secret storage key description missing on the server.")
 
-        secret = read_secret(recovery_file, "Recovery key (or security passphrase)")
+        secret = read_secret(recovery_file, "Recovery key (or security passphrase; Enter to skip)")
+        if not secret:
+            print("Skipped: this device stays unverified until you run  messenger-chat-bridge recovery")
+            await c.close()
+            return
         try:
             key = e2ee.decode_recovery_key(secret)
         except e2ee.E2EEError as e:
@@ -207,11 +237,13 @@ def main():
             cfg["homeserver"] = a.homeserver or old_hs or cfg.get("homeserver")
             print("Took over device %s of %s from %s" % (creds["device_id"], creds["user_id"], a.import_old))
         else:
-            cfg["homeserver"] = a.homeserver or ask("Homeserver address for the bridge",
-                                                    cfg.get("homeserver") or "http://localhost:8008")
-            user = a.user or ask("Your Matrix ID (e.g. @you:example.org)")
+            user = a.user or ask("Your Matrix ID (e.g. @you:example.org, or just a matrix.org username)")
             if not user:
                 sys.exit("A Matrix ID is needed.")
+            user = normalize_user(user)
+            cfg["homeserver"] = a.homeserver or ask(
+                "Homeserver address for the bridge (if it runs on this machine: http://localhost:8008)",
+                discover_homeserver(user))
             pw = read_secret(a.password_file, "Matrix password for " + user)
 
             async def _go():

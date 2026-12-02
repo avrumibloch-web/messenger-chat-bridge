@@ -43,13 +43,15 @@ curl -fsSL https://raw.githubusercontent.com/avrumibloch-web/messenger-chat-brid
 
 It asks for:
 
-1. **Homeserver address for the bridge.** If Synapse runs on the same
-   machine, this is `http://localhost:8008`.
-2. **Your Matrix ID and password.** These create the bridge's device. The
-   password is used once and not stored.
-3. **Your recovery key** (Element: "Recovery key", the `EsT… …` one), or
+1. **Your Matrix ID.** A bare username means matrix.org, as in the app.
+2. **Homeserver address for the bridge.** It's looked up from your Matrix
+   ID; just press Enter. If Synapse runs on the same machine, you can type
+   `http://localhost:8008` instead.
+3. **Your password.** It creates the bridge's device, is used once and isn't
+   stored.
+4. **Your recovery key** (Element: "Recovery key", the `EsT… …` one), or
    your security passphrase.
-4. **The public https address** the watch will use. With Tailscale this is
+5. **The public https address** the watch will use. With Tailscale this is
    suggested for you, for example `https://raspberrypi.tailXXXX.ts.net`.
 
 It installs to `/opt/messenger-chat-bridge` and runs as the service
@@ -95,6 +97,7 @@ key backup state.
 |---|---|
 | `messenger-chat-bridge logs` | Shows the last log lines. |
 | `messenger-chat-bridge recovery` | Enters your recovery key again, for example if you skipped it or reset your backup. |
+| `messenger-chat-bridge new-account` | Switches the bridge to a different Matrix account. The old account's data is kept. |
 | `messenger-chat-bridge update` | Fetches the newest version and restarts. |
 | `messenger-chat-bridge rollback-old` | Switches back to the old Chat App bridge, if this replaced one. |
 | `messenger-chat-bridge uninstall` | Removes the service. Your keys stay in `/opt/messenger-chat-bridge/state`. |
