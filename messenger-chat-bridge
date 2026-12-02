@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Day-to-day helper for the Messenger Chat bridge, installed by install.sh.
+set -euo pipefail
+DIR="${MCB_DIR:-/opt/messenger-chat-bridge}"
+SVC=messenger-chat-bridge
+APP="$DIR/repo"
+OWNER="$(stat -c %U "$DIR/state" 2>/dev/null || echo root)"
+SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
+as_owner() { if [ "$(id -un)" = "$OWNER" ]; then "$@"; else $SUDO -u "$OWNER" "$@"; fi; }
+
+case "${1:-help}" in
+  status)
+    systemctl --no-pager -l status "$SVC" | head -5
+    PORT="$("$DIR/venv/bin/python" -c 'import json;print(json.load(open("'"$DIR"'/state/config.json")).get("port",8765))')"
+    TOKEN="$(as_owner "$DIR/venv/bin/python" -c 'import json;print(json.load(open("'"$DIR"'/state/credentials.json"))["access_token"])')"
+    curl -fsS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/_bridge/status" | "$DIR/venv/bin/python" -m json.tool
+    ;;
+  logs)
+    $SUDO journalctl -u "$SVC" -n "${2:-60}" --no-pager
+    ;;
+  recovery)
+    # Verify this device + unlock key backup with your recovery key. The
+    # service is stopped meanwhile so only one process touches the key store.
+    $SUDO systemctl stop "$SVC"
+    as_owner env MCB_HOME="$DIR" "$DIR/venv/bin/python" "$APP/setup_bridge.py" --recovery-only || true
+    $SUDO systemctl start "$SVC"
+    ;;
+  update)
+    curl -fsSL "https://raw.githubusercontent.com/avrumibloch-web/messenger-chat-bridge/main/install.sh" | bash
+    ;;
+  restart)
+    $SUDO systemctl restart "$SVC"
+    ;;
+  rollback-old)
+    # Back to the old Chat App bridge (its files were never touched).
+    $SUDO systemctl disable --now "$SVC"
+    $SUDO systemctl enable --now matrix-watch-bridge
+    echo "Old bridge running again. 'sudo systemctl enable --now $SVC' to return."
+    ;;
+  uninstall)
+    $SUDO systemctl disable --now "$SVC" || true
+    $SUDO rm -f "/etc/systemd/system/$SVC.service" /usr/local/bin/messenger-chat-bridge
+    $SUDO systemctl daemon-reload
+    echo "Service removed. Your keys and login are still in $DIR/state -"
+    echo "delete $DIR yourself when you are sure (and sign the device out in Element)."
+    ;;
+  *)
+    cat <<EOF
+messenger-chat-bridge status        is it running, verified, how many keys
+messenger-chat-bridge logs [N]      last N log lines
+messenger-chat-bridge recovery      enter your recovery key (verify device, unlock backup)
+messenger-chat-bridge update        fetch the newest version and restart
+messenger-chat-bridge restart
+messenger-chat-bridge rollback-old  switch back to the old Chat App bridge
+messenger-chat-bridge uninstall
+EOF
+    ;;
+esac

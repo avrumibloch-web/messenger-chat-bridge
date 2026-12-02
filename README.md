@@ -1,0 +1,143 @@
+# Messenger Chat bridge
+
+The companion server for **Messenger Chat**, a Matrix messenger for Garmin
+watches (Connect IQ Store).
+
+Messenger Chat can't read **end-to-end encrypted** Matrix chats by itself.
+Garmin watches don't have the cryptography for it. This bridge fixes that.
+It runs on a small always-on machine (a Raspberry Pi, or your homeserver's
+own box) as **one more device of your own Matrix account**, much like an
+Element session that never closes.
+
+```
+Watch ──https──▶ bridge ──▶ your homeserver
+                  │
+                  ├─ decrypts encrypted chats on their way to the watch
+                  └─ encrypts what the watch sends into them
+```
+
+- **Nothing changes on the watch except one setting.** The bridge speaks the
+  normal Matrix client API. The watch signs in through it exactly as it
+  would with the homeserver.
+- **Only your account can use it.** Every request's access token is checked
+  with the homeserver, and anyone else's is refused. That includes signing in.
+- **It shows as verified, not red.** Setup signs the bridge's device with
+  your own cross-signing key, using your recovery key. Element and other
+  apps then trust it and keep sending it room keys. Without this, newer
+  Matrix apps stop sharing keys with unverified devices.
+- **Old messages too.** With your recovery key it unlocks your key backup,
+  so messages from before the bridge existed can be read. When a key is
+  missing later, it checks the backup again and asks your other devices.
+- **Plain text exists only on the bridge machine and your watch.** That's the
+  same as on any of your own devices. The recovery key itself is never
+  stored. Only the key-backup key is kept, in `state/secrets.json`, which
+  only the service user can read.
+
+## Install (one line)
+
+On the Pi or server, as your normal user (it uses `sudo` where it needs to):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/avrumibloch-web/messenger-chat-bridge/main/install.sh | bash
+```
+
+It asks for:
+
+1. **Homeserver address for the bridge.** If Synapse runs on the same
+   machine, this is `http://localhost:8008`.
+2. **Your Matrix ID and password.** These create the bridge's device. The
+   password is used once and not stored.
+3. **Your recovery key** (Element: "Recovery key", the `EsT… …` one), or
+   your security passphrase.
+4. **The public https address** the watch will use. With Tailscale this is
+   suggested for you, for example `https://raspberrypi.tailXXXX.ts.net`.
+
+It installs to `/opt/messenger-chat-bridge` and runs as the service
+`messenger-chat-bridge`, listening on `127.0.0.1:8765`.
+
+**To update,** run the same line again, or `messenger-chat-bridge update`.
+
+### Make it reachable from the watch
+
+Over wifi the watch is on the open internet, so the bridge needs an https
+address. The easiest way is Tailscale Funnel:
+
+```bash
+sudo tailscale funnel --bg 8765
+```
+
+A reverse proxy such as Caddy or nginx with a real certificate works too.
+Point it at `http://127.0.0.1:8765`. Garmin watches only talk to https
+addresses with valid certificates.
+
+### On the watch
+
+Messenger Chat › Settings › **Bridge** › type the address, for example
+`https://raspberrypi.tailXXXX.ts.net`. In the Connect IQ phone app it's
+**Bridge address**. Then Sync. The first sync through the bridge loads the
+encrypted chats' history again, and this time it's readable. Clear the
+address to go back to connecting directly.
+
+If your Matrix ID is on the same domain as the bridge's address, the watch
+also finds the bridge by itself. The bridge answers
+`/.well-known/matrix/client`.
+
+## Day to day
+
+```bash
+messenger-chat-bridge status
+```
+
+This shows whether it's running, verified, how many keys it has, and the
+key backup state.
+
+| Command | What it does |
+|---|---|
+| `messenger-chat-bridge logs` | Shows the last log lines. |
+| `messenger-chat-bridge recovery` | Enters your recovery key again, for example if you skipped it or reset your backup. |
+| `messenger-chat-bridge update` | Fetches the newest version and restarts. |
+| `messenger-chat-bridge rollback-old` | Switches back to the old Chat App bridge, if this replaced one. |
+| `messenger-chat-bridge uninstall` | Removes the service. Your keys stay in `/opt/messenger-chat-bridge/state`. |
+
+## Replacing the old Chat App bridge
+
+If `/opt/matrix-watch-bridge` (the old `matrix-watch-bridge` service) is
+there, the installer offers to replace it. It takes over the old device's
+login and keys, so no password is needed. It stops and disables the old
+service and leaves its files untouched. The new bridge uses the same port,
+8765, so an existing Tailscale Funnel keeps working. The old **Chat App**
+watch app stops working afterwards. Messenger Chat with the Bridge setting
+replaces it.
+
+## What it can't do
+
+- It can't read a message whose key none of your devices ever received, and
+  nobody else can either. Those show on the watch as "🔒 Can't decrypt this
+  message (no key for it yet)".
+- If a key arrives only after the watch already fetched the message, the
+  watch keeps the placeholder. A message never gets fetched twice.
+- Media isn't decrypted. The watch only shows text.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `bridge.py` | The service: the proxy plus decryption and encryption. |
+| `e2ee.py` | Recovery key, secret storage, key backup and cross-signing. |
+| `setup_bridge.py` | One-time setup. `--import-old DIR` takes over an old bridge, `--recovery-only` redoes only the recovery-key step. |
+| `install.sh` | The installer and updater. |
+| `messenger-chat-bridge` | The day-to-day command. |
+| `tests/e2e_local.py` | End-to-end test against a throwaway local Synapse (29 checks). |
+| `state/` (created on the machine) | `config.json`, `credentials.json`, `secrets.json`, `nio_store/` (the device's keys) and `txns.db` (send de-duplication). All private to the service user. |
+
+## Running the tests
+
+You need a throwaway Synapse on `http://localhost:18008` with
+`registration_shared_secret: "test-secret-local-only"`. Then:
+
+```bash
+python3 tests/e2e_local.py
+MODE=import python3 tests/e2e_local.py
+```
+
+The second line tests taking over an old bridge.
