@@ -144,7 +144,7 @@ if [ ! -f "$DIR/state/credentials.json" ]; then
     fi
     REC_ARGS=()
     [ -n "${MCB_NO_RECOVERY:-}" ] && REC_ARGS=(--no-recovery)
-    SETUP=(env MCB_HOME="$DIR" "$DIR/venv/bin/python" "$APP/setup_bridge.py" --port "$PORT"
+    SETUP=(env MCB_CLI=1 MCB_HOME="$DIR" "$DIR/venv/bin/python" "$APP/setup_bridge.py" --port "$PORT"
            ${IMPORT_ARGS[@]+"${IMPORT_ARGS[@]}"} ${REC_ARGS[@]+"${REC_ARGS[@]}"})
     [ -n "$SUGGEST" ] && SETUP+=(--suggest-public-url "$SUGGEST")
     if [ ${#IMPORT_ARGS[@]} -gt 0 ] && [ -n "$SUGGEST" ]; then SETUP+=(--public-url "$SUGGEST"); fi

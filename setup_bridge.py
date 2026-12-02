@@ -24,6 +24,7 @@ import getpass
 import json
 import os
 import shutil
+import signal
 import sys
 from urllib.parse import quote
 
@@ -59,12 +60,61 @@ async def http_json(http, method, url, token=None, body=None, params=None):
 
 
 async def login(http, hs, user, password):
+    """Returns (credentials, None) or (None, why it failed)."""
     body = {"type": "m.login.password", "identifier": {"type": "m.id.user", "user": user},
             "password": password, "initial_device_display_name": DEVICE_NAME}
-    st, d = await http_json(http, "POST", hs + "/_matrix/client/v3/login", body=body)
-    if st != 200:
-        sys.exit("Sign-in failed (%s): %s" % (st, (d or {}).get("error")))
-    return {"user_id": d["user_id"], "device_id": d["device_id"], "access_token": d["access_token"]}
+    try:
+        st, d = await http_json(http, "POST", hs + "/_matrix/client/v3/login", body=body)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+        return None, "could not reach %s (%s)" % (hs, e.__class__.__name__)
+    if st == 200 and d and d.get("access_token"):
+        return {"user_id": d["user_id"], "device_id": d["device_id"],
+                "access_token": d["access_token"]}, None
+    d = d if isinstance(d, dict) else {}
+    if d.get("errcode") == "M_LIMIT_EXCEEDED":
+        wait = -(-int(d.get("retry_after_ms") or 30000) // 1000)
+        return None, "too many tries, the server asks to wait %d seconds first" % wait
+    if st in (401, 403):
+        return None, "wrong Matrix ID or password"
+    if not d:
+        return None, "no Matrix server answered at %s (HTTP %s)" % (hs, st)
+    return None, "%s (HTTP %s)" % (d.get("error") or d.get("errcode"), st)
+
+
+def sign_in(a, interactive):
+    """Asks for Matrix ID, homeserver and password until the sign-in works.
+    A wrong entry just asks again (Enter keeps the earlier answer)."""
+    user, hs, hs_domain, first = a.user, a.homeserver, None, True
+    while True:
+        if not (first and a.user):
+            user = ask("Your Matrix ID (e.g. @you:example.org, or just a matrix.org username)", user)
+        if not user:
+            if not interactive:
+                sys.exit("A Matrix ID is needed.")
+            print("A Matrix ID is needed.")
+            first = False
+            continue
+        user = normalize_user(user)
+        domain = user.split(":", 1)[1]
+        if not (first and a.homeserver):
+            default = hs if hs and hs_domain == domain else discover_homeserver(user)
+            hs = ask("Homeserver address for the bridge (if it runs on this machine: "
+                     "http://localhost:8008)", default)
+        hs_domain = domain
+        pw = read_secret(a.password_file, "Matrix password for " + user +
+                         " (nothing shows while you type)")
+
+        async def _go():
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as http:
+                return await login(http, hs.rstrip("/"), user, pw)
+        creds, err = asyncio.run(_go())
+        if creds:
+            return creds, hs
+        if not interactive:
+            sys.exit("Sign-in failed: %s." % err)
+        print("\nSign-in failed: %s.\nTry again. Enter keeps the answer in [brackets]; "
+              "Ctrl-C cancels.\n" % err)
+        first = False
 
 
 def normalize_user(user):
@@ -141,20 +191,32 @@ async def verify_and_backup(cfg, creds, recovery_file, skip_recovery):
         if st != 200:
             sys.exit("Secret storage key description missing on the server.")
 
-        secret = read_secret(recovery_file, "Recovery key (or security passphrase; Enter to skip)")
-        if not secret:
-            print("Skipped: this device stays unverified until you run  messenger-chat-bridge recovery")
-            await c.close()
-            return
-        try:
-            key = e2ee.decode_recovery_key(secret)
-        except e2ee.E2EEError as e:
-            if (info.get("passphrase") or {}).get("algorithm") == "m.pbkdf2":
-                key = e2ee.key_from_passphrase(secret, info)
-            else:
-                sys.exit(str(e))
-        if not e2ee.ssss_check_key(key, info):
-            sys.exit("That recovery key / passphrase is not the right one for this account.")
+        while True:
+            try:
+                secret = read_secret(recovery_file, "Recovery key or security passphrase "
+                                     "(nothing shows while you type or paste; Enter to skip)")
+            except (KeyboardInterrupt, EOFError):
+                print()
+                secret = ""
+            if not secret:
+                print("Skipped: this device stays unverified until you run  "
+                      "messenger-chat-bridge recovery")
+                await c.close()
+                return
+            key, err = None, None
+            try:
+                key = e2ee.decode_recovery_key(secret)
+            except e2ee.E2EEError as e:
+                if (info.get("passphrase") or {}).get("algorithm") == "m.pbkdf2":
+                    key = e2ee.key_from_passphrase(secret, info)
+                else:
+                    err = str(e)
+            if key is not None and e2ee.ssss_check_key(key, info):
+                break
+            err = err or "That recovery key / passphrase is not the right one for this account."
+            if recovery_file:
+                sys.exit(err)
+            print(err + "\nTry again (paste the whole key), or press Enter to skip.")
         print("Recovery key accepted.")
 
         def get_secret(name):
@@ -207,6 +269,10 @@ async def verify_and_backup(cfg, creds, recovery_file, skip_recovery):
         await c.close()
 
 
+def _on_ctrl_c(signum, frame):
+    raise KeyboardInterrupt
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--homeserver", help="URL the bridge uses to reach your homeserver "
@@ -222,6 +288,10 @@ def main():
     p.add_argument("--recovery-only", action="store_true",
                    help="keep the current login, just (re)do verification and key backup")
     a = p.parse_args()
+    # Plain Ctrl-C everywhere (asyncio would otherwise swallow the first one
+    # while a password prompt is waiting).
+    signal.signal(signal.SIGINT, _on_ctrl_c)
+    interactive = not a.password_file and sys.stdin.isatty()
 
     os.makedirs(B.STATE, mode=0o700, exist_ok=True)
     os.chmod(B.STATE, 0o700)
@@ -237,19 +307,7 @@ def main():
             cfg["homeserver"] = a.homeserver or old_hs or cfg.get("homeserver")
             print("Took over device %s of %s from %s" % (creds["device_id"], creds["user_id"], a.import_old))
         else:
-            user = a.user or ask("Your Matrix ID (e.g. @you:example.org, or just a matrix.org username)")
-            if not user:
-                sys.exit("A Matrix ID is needed.")
-            user = normalize_user(user)
-            cfg["homeserver"] = a.homeserver or ask(
-                "Homeserver address for the bridge (if it runs on this machine: http://localhost:8008)",
-                discover_homeserver(user))
-            pw = read_secret(a.password_file, "Matrix password for " + user)
-
-            async def _go():
-                async with aiohttp.ClientSession() as http:
-                    return await login(http, cfg["homeserver"].rstrip("/"), user, pw)
-            creds = asyncio.run(_go())
+            creds, cfg["homeserver"] = sign_in(a, interactive)
             print("Signed in as %s, new device %s" % (creds["user_id"], creds["device_id"]))
         B.save_json("credentials.json", creds)
         cfg["public_url"] = a.public_url if a.public_url is not None else (
@@ -259,12 +317,25 @@ def main():
         cfg.setdefault("bind", "127.0.0.1")
         B.save_json("config.json", cfg)
 
-    asyncio.run(verify_and_backup(cfg, creds, a.recovery_file, a.no_recovery))
-    print("\nSetup done. Start the bridge with:  python3 bridge.py")
+    try:
+        asyncio.run(verify_and_backup(cfg, creds, a.recovery_file, a.no_recovery))
+    except SystemExit as e:
+        if a.recovery_only or e.code in (None, 0):
+            raise
+        # The sign-in worked and is kept; only verification / backup is missing.
+        print("\n%s\nThe sign-in itself worked and is kept. Try the recovery key again "
+              "any time with:  messenger-chat-bridge recovery" % e.code)
+    if os.environ.get("MCB_CLI"):
+        print("\nSetup done.")
+    else:
+        print("\nSetup done. Start the bridge with:  python3 bridge.py")
     if cfg.get("public_url"):
         print("On the watch (Garmin Connect app > Messenger Chat > Settings), set "
               "Bridge address to:  %s" % cfg["public_url"])
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("\nCancelled.")

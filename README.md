@@ -54,6 +54,19 @@ It asks for:
 5. **The public https address** the watch will use. With Tailscale this is
    suggested for you, for example `https://raspberrypi.tailXXXX.ts.net`.
 
+Nothing shows on screen while you type or paste the password or the
+recovery key. That's normal: just paste and press Enter.
+
+**Typed something wrong?** You can always fix it:
+
+- A wrong Matrix ID, homeserver or password just asks again. Press Enter to
+  keep an answer that was right, or Ctrl-C to cancel.
+- A wrong recovery key also asks again. Press Enter to skip it for now. The
+  sign-in is kept either way, and you can enter the key later with
+  `messenger-chat-bridge recovery`.
+- Signed in to the wrong account? Run `messenger-chat-bridge new-account`
+  and sign in to the right one.
+
 It installs to `/opt/messenger-chat-bridge` and runs as the service
 `messenger-chat-bridge`, listening on `127.0.0.1:8765`.
 
@@ -96,8 +109,8 @@ key backup state.
 | Command | What it does |
 |---|---|
 | `messenger-chat-bridge logs` | Shows the last log lines. |
-| `messenger-chat-bridge recovery` | Enters your recovery key again, for example if you skipped it or reset your backup. |
-| `messenger-chat-bridge new-account` | Switches the bridge to a different Matrix account. The old account's data is kept. |
+| `messenger-chat-bridge recovery` | Enters your recovery key (again), for example if you skipped it, typed the wrong one, or reset your backup. Safe to run any time. |
+| `messenger-chat-bridge new-account` | Signs the bridge in to a different Matrix account, for example after signing in to the wrong one, or if its sign-in stopped working. The old account's data is kept. |
 | `messenger-chat-bridge update` | Fetches the newest version and restarts. |
 | `messenger-chat-bridge rollback-old` | Switches back to the old Chat App bridge, if this replaced one. |
 | `messenger-chat-bridge uninstall` | Removes the service. Your keys stay in `/opt/messenger-chat-bridge/state`. |
@@ -131,6 +144,7 @@ replaces it.
 | `install.sh` | The installer and updater. |
 | `messenger-chat-bridge` | The day-to-day command. |
 | `tests/e2e_local.py` | End-to-end test against a throwaway local Synapse (29 checks). |
+| `tests/setup_retry_local.py` | Setup typing mistakes through a real terminal: wrong ID, password, recovery key, Ctrl-C (17 checks). |
 | `state/` (created on the machine) | `config.json`, `credentials.json`, `secrets.json`, `nio_store/` (the device's keys) and `txns.db` (send de-duplication). All private to the service user. |
 
 ## Running the tests
@@ -141,6 +155,7 @@ You need a throwaway Synapse on `http://localhost:18008` with
 ```bash
 python3 tests/e2e_local.py
 MODE=import python3 tests/e2e_local.py
+python3 tests/setup_retry_local.py
 ```
 
 The second line tests taking over an old bridge.

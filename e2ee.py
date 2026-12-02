@@ -52,7 +52,7 @@ def b58decode(s):
     for ch in s:
         i = B58.find(ch)
         if i < 0:
-            raise E2EEError("The recovery key has a character that cannot be in one: %r" % ch)
+            raise E2EEError("That does not look like a recovery key (it has a %r, which never appears in one)." % ch)
         n = n * 58 + i
     raw = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
     pad = len(s) - len(s.lstrip("1"))
