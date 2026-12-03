@@ -683,11 +683,13 @@ class Bridge:
             row = self.db.execute("SELECT event_id FROM txns WHERE k=?", (key,)).fetchone()
             if row:
                 return web.json_response({"event_id": row[0]})
+            t0 = time.time()
             try:
                 status, data = await self.crypto.send_encrypted(room_id, etype, content, "mcb" + key[:32])
             except Exception as e:
-                log.warning("encrypted send failed: %r", e)
+                log.warning("encrypted send failed after %.1fs: %r", time.time() - t0, e)
                 return self.mx_error(500, "M_UNKNOWN", "The bridge could not encrypt this message")
+            log.info("send from the watch: HTTP %s in %.1fs", status, time.time() - t0)
             if status == 200 and isinstance(data, dict) and data.get("event_id"):
                 self.db.execute("INSERT OR REPLACE INTO txns VALUES (?,?,?)", (key, data["event_id"], time.time()))
                 self.db.commit()

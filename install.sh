@@ -188,13 +188,47 @@ curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 || {
     $SUDO journalctl -u "$SVC" -n 30 --no-pager; die "The bridge did not start (log above)."; }
 
 PUB="$("$DIR/venv/bin/python" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("public_url",""))' "$DIR/state/config.json" 2>/dev/null || true)"
-say "Done - the bridge is running on 127.0.0.1:$PORT"
-if [ -n "$PUB" ]; then
-    note "Watch: Messenger Chat > Settings > Bridge  ->  $PUB"
+
+# ---- 6. reachable from the watch? ---------------------------------------------
+# Over wifi the watch is on the open internet, so the bridge needs a public
+# https address. Tailscale Funnel gives one for free; switch it on if asked.
+if command -v tailscale >/dev/null; then
+    if ! $SUDO tailscale funnel status 2>/dev/null | grep -q "127.0.0.1:$PORT"; then
+        say "Making the bridge reachable from your watch"
+        note "Tailscale Funnel gives this machine a public https address for the bridge."
+        if has_tty && ask_yn "Turn it on now?" y; then
+            $SUDO tailscale funnel --bg "$PORT" || note "Tailscale said no - it may ask you to allow Funnel at the link above, then run this again."
+        fi
+    fi
 fi
-note "The watch needs to reach it over https from anywhere. With Tailscale:"
-note "    sudo tailscale funnel --bg $PORT"
-note "Status / logs / recovery key / update:  messenger-chat-bridge help"
+REACH=""
+if [ -n "$PUB" ]; then
+    if curl -fsS -m 15 "$PUB/health" >/dev/null 2>&1; then REACH=yes; else REACH=no; fi
+fi
+
+say "Done - the bridge is running"
+if [ -n "$PUB" ]; then
+    note ""
+    note "On your watch, set the Bridge address to:"
+    note ""
+    note "    $PUB"
+    note ""
+    note "(Garmin Connect app > Messenger Chat > Settings > Bridge address,"
+    note " or on the watch: Messenger Chat > Settings > Bridge, typed without https://)"
+    if [ "$REACH" = yes ]; then
+        note ""
+        note "Checked: that address answers from the internet."
+    elif [ "$REACH" = no ]; then
+        note ""
+        note "WARNING: $PUB does not answer yet, so the watch cannot reach it."
+        command -v tailscale >/dev/null && note "With Tailscale:  sudo tailscale funnel --bg $PORT"
+    fi
+else
+    note "The watch needs a public https address for this machine. Easiest: install"
+    note "Tailscale (https://tailscale.com/download), then run this installer again."
+fi
+note ""
+note "Anything else (status, recovery key, other account, update):  messenger-chat-bridge help"
 }
 
 main "$@"

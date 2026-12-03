@@ -33,6 +33,29 @@ Watch ──https──▶ bridge ──▶ your homeserver
   stored. Only the key-backup key is kept, in `state/secrets.json`, which
   only the service user can read.
 
+## Quick start
+
+You need a small computer that is always on, such as a Raspberry Pi, and
+about 10 minutes.
+
+1. **Install Tailscale on it** (free, <https://tailscale.com/download>). That
+   gives the bridge a safe internet address your watch can reach.
+2. **Copy this line into its terminal and press Enter:**
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/avrumibloch-web/messenger-chat-bridge/main/install.sh | bash
+   ```
+
+3. **Answer its questions.** Your Matrix username, your password and your
+   recovery key, the `EsT… …` key Element gave you. Press Enter to accept
+   anything shown in [brackets]. When it asks to turn on Tailscale Funnel, say yes.
+   Made a typo? It just asks again.
+4. **Copy the address it prints at the end** into the watch app: Garmin
+   Connect app › Messenger Chat › Settings › Bridge address. Then sync the
+   watch.
+
+That's it. The sections below explain each step in more detail.
+
 ## Install (one line)
 
 On the Pi or server, as your normal user (it uses `sudo` where it needs to):
