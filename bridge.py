@@ -130,12 +130,20 @@ class Crypto:
         flt = {"presence": {"types": []}, "account_data": {"types": []},
                "room": {"timeline": {"limit": 5}, "ephemeral": {"types": []},
                         "account_data": {"types": []}}}
+        # nio keeps only the sync position on disk, not the chats themselves.
+        # Resuming from that position after a restart would leave every quiet
+        # chat unknown (the watch's sends to it then fail with 503 and stay
+        # queued), so the first sync asks for every chat's full state again.
+        full = True
         while True:
             try:
                 resp = await self.client.sync(timeout=30000, sync_filter=flt,
-                                              set_presence="offline")
+                                              set_presence="offline", full_state=full or None)
                 if hasattr(resp, "next_batch"):
                     self.last_sync = time.time()
+                    if full:
+                        log.info("loaded %d chat(s)", len(self.client.rooms))
+                    full = False
                     self.synced_once.set()
                 else:
                     log.warning("own sync failed: %s", getattr(resp, "message", resp))
@@ -423,6 +431,13 @@ class Crypto:
     async def send_encrypted(self, room_id, etype, content, txn):
         c = self.client
         room = c.rooms.get(room_id)
+        if room is None and not self.synced_once.is_set():
+            # The bridge has just started and is still loading its chats.
+            try:
+                await asyncio.wait_for(self.synced_once.wait(), 40)
+            except asyncio.TimeoutError:
+                pass
+            room = c.rooms.get(room_id)
         if room is None:
             # Joined a moment ago and our own sync has not caught up yet.
             for _ in range(20):

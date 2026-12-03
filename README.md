@@ -166,7 +166,7 @@ replaces it.
 | `setup_bridge.py` | One-time setup. `--import-old DIR` takes over an old bridge, `--recovery-only` redoes only the recovery-key step. |
 | `install.sh` | The installer and updater. |
 | `messenger-chat-bridge` | The day-to-day command. |
-| `tests/e2e_local.py` | End-to-end test against a throwaway local Synapse (31 checks). |
+| `tests/e2e_local.py` | End-to-end test against a throwaway local Synapse (34 checks). |
 | `tests/setup_retry_local.py` | Setup typing mistakes through a real terminal: wrong ID, password, recovery key, Ctrl-C (17 checks). |
 | `state/` (created on the machine) | `config.json`, `credentials.json`, `secrets.json`, `nio_store/` (the device's keys) and `txns.db` (send de-duplication). All private to the service user. |
 

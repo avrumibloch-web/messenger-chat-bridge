@@ -256,9 +256,10 @@ async def main():
         sigs = q["device_keys"][alice_id][creds["device_id"]]["signatures"][alice_id]
         check("bridge device is cross-signed (not red)", "ed25519:" + ssk_pub in sigs, sigs)
 
-        proc = subprocess.Popen([py, os.path.join(home, "bridge.py")], env=dict(env, MCB_LOG="INFO"),
-                                stdout=open(os.path.join(tmp, "bridge.log"), "w"), stderr=subprocess.STDOUT)
-        try:
+        async def start_bridge():
+            p = subprocess.Popen([py, os.path.join(home, "bridge.py")], env=dict(env, MCB_LOG="INFO"),
+                                 stdout=open(os.path.join(tmp, "bridge.log"), "a"), stderr=subprocess.STDOUT)
+            st, d = None, None
             for _ in range(50):
                 try:
                     st, d = await req(http, "GET", BR + "/health")
@@ -267,6 +268,10 @@ async def main():
                 except aiohttp.ClientError:
                     pass
                 await asyncio.sleep(0.2)
+            return p, st, d
+
+        proc, st, d = await start_bridge()
+        try:
             check("bridge answers /health", st == 200, d)
             st, d = await req(http, "GET", BR + "/.well-known/matrix/client")
             check("well-known points the watch at the bridge", d == {"m.homeserver": {"base_url": BR}}, d)
@@ -382,6 +387,24 @@ async def main():
             check("status says verified + backup", d.get("device_verified") is True and d.get("key_backup") is True, d)
             st, d = await req(http, "GET", BR + "/_matrix/client/v3/notifications", wtok, params={"limit": "10"})
             check("background /notifications works through the bridge", st == 200, (st, d))
+
+            # The bridge restarts (an update, a reboot) while the chat is
+            # quiet. The watch's next send must still go out at once, not
+            # fail with 503 "has not seen this chat" and stay queued.
+            proc.terminate()
+            proc.wait()
+            proc, st, d = await start_bridge()
+            check("bridge comes back after a restart", st == 200, d)
+            url6 = BR + "/_matrix/client/v3/rooms/%s/send/m.room.message/%s" % (quote(room, safe=""), "watchtxn6")
+            t0 = time.time()
+            st, d6 = await req(http, "PUT", url6, wtok, {"msgtype": "m.text", "body": "after-restart"})
+            check("watch send right after a restart works (%.1fs)" % (time.time() - t0), st == 200, (st, d6))
+            await settle(bob, rounds=3)
+            st, raw6 = await req(http, "GET", HS + "/_matrix/client/v3/rooms/%s/event/%s" % (
+                quote(room, safe=""), quote(d6.get("event_id", "x"), safe="")), bob.access_token)
+            dec6 = bob.decrypt_event(MegolmEvent.from_dict(dict(raw6, room_id=room))) if st == 200 else None
+            check("the other person can read it",
+                  getattr(dec6, "source", {}).get("content", {}).get("body") == "after-restart", dec6)
         finally:
             proc.terminate()
             proc.wait()
