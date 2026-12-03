@@ -30,6 +30,7 @@ import re
 import sqlite3
 import sys
 import time
+import uuid
 from urllib.parse import quote
 
 import aiohttp
@@ -93,6 +94,8 @@ class Crypto:
     """The bridge's own Matrix device: holds the keys, decrypts, encrypts."""
 
     def __init__(self, cfg, creds, secrets):
+        self.keys_lock = asyncio.Lock()
+        self.share_locks = {}
         self.hs = cfg["homeserver"].rstrip("/")
         self.user_id = creds["user_id"]
         self.device_id = creds["device_id"]
@@ -142,10 +145,11 @@ class Crypto:
                 # other people's device lists and pending key shares current.
                 if self.client.should_upload_keys:
                     await self.client.keys_upload()
-                if self.client.should_query_keys:
-                    await self.client.keys_query()
-                if self.client.should_claim_keys:
-                    await self.client.keys_claim(self.client.get_users_for_key_claiming())
+                async with self.keys_lock:
+                    if self.client.should_query_keys:
+                        await self.client.keys_query()
+                    if self.client.should_claim_keys:
+                        await self.client.keys_claim(self.client.get_users_for_key_claiming())
                 await self.client.send_to_device_messages()
             except asyncio.CancelledError:
                 raise
@@ -376,6 +380,46 @@ class Crypto:
                                % quote(room_id, safe=""))
         return st == 200
 
+    async def share_room_key(self, room_id):
+        """Send this chat's room key to every device in it, and CHECK that it
+        arrived. matrix-nio's own share_group_session ignores a failed
+        delivery and still marks the key as shared, so the other person can
+        end up unable to read anything the watch sends ("Waiting for this
+        message") until the key changes days later. Here a failed delivery is
+        retried, and if it still fails the key is thrown away and the send
+        fails - the watch keeps the message queued and tries again later."""
+        c = self.client
+        users = list(c.rooms[room_id].users)
+        async with self.keys_lock:
+            missing = c.olm.get_missing_sessions(users)
+            if missing:
+                await c.keys_claim(missing)
+        sent = 0
+        try:
+            for sharing_with, to_device in c.olm.share_group_session_parallel(
+                    room_id, users, ignore_unverified_devices=True):
+                # Same transaction id on every retry: the server keeps one copy.
+                path = "/_matrix/client/v3/sendToDevice/m.room.encrypted/mcbk" + uuid.uuid4().hex
+                for attempt in range(3):
+                    try:
+                        st, d = await self.api("PUT", path, to_device)
+                    except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                        st, d = None, repr(e)
+                    if st == 200:
+                        break
+                    log.warning("room key delivery failed (%s %s), retrying", st, d)
+                    await asyncio.sleep(1 + 2 * attempt)
+                else:
+                    raise RuntimeError("could not deliver the room key to %d device(s)" % len(sharing_with))
+                c.olm.outbound_group_sessions[room_id].users_shared_with.update(sharing_with)
+                sent += len(sharing_with)
+        except Exception:
+            # Nobody may be left holding a key they never got.
+            c.olm.outbound_group_sessions.pop(room_id, None)
+            raise
+        c.olm.outbound_group_sessions[room_id].shared = True
+        return sent
+
     async def send_encrypted(self, room_id, etype, content, txn):
         c = self.client
         room = c.rooms.get(room_id)
@@ -390,19 +434,22 @@ class Crypto:
                 return 503, {"errcode": "M_UNKNOWN", "error": "The bridge has not seen this chat yet; try again."}
         if not room.members_synced:
             await c.joined_members(room_id)
+        # Everyone's CURRENT devices: a device added since our last look
+        # makes nio start a fresh room key, which is then shared below.
+        async with self.keys_lock:
             if c.should_query_keys:
                 await c.keys_query()
-        if c.olm.should_share_group_session(room_id):
-            ev = c.sharing_session.get(room_id)
-            if ev is not None:
-                await ev.wait()
-            else:
-                await c.share_group_session(room_id, ignore_unverified_devices=True)
+        lock = self.share_locks.setdefault(room_id, asyncio.Lock())
+        async with lock:
+            if c.olm.should_share_group_session(room_id):
+                n = await self.share_room_key(room_id)
+                log.info("new room key for %s shared with %d device(s)", room_id, n)
         content = dict(content)
         rel = content.pop("m.relates_to", None)
         _, enc = c.encrypt(room_id, etype, content)
         if rel is not None:
             enc["m.relates_to"] = rel
+        log.info("sending encrypted %s to %s (session %s)", etype, room_id, enc.get("session_id", "")[:10])
         return await self.api("PUT", "/_matrix/client/v3/rooms/%s/send/m.room.encrypted/%s"
                               % (quote(room_id, safe=""), quote(txn, safe="")), enc)
 

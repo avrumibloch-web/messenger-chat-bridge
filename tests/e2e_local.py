@@ -344,6 +344,23 @@ async def main():
             reac = seen.get(d4["event_id"])
             check("the other person can read the reaction", reac and reac.get("type") == "m.reaction", reac)
 
+            # The other person signs in on a NEW device after the bridge already
+            # shared its key for this chat. The next watch message must be
+            # readable there too (matrix-nio on its own never re-shares).
+            bob2 = await nio_client(BOB, tmp, "bob-phone2")
+            await settle(bob2, bob)
+            await asyncio.sleep(3)          # let the bridge's own sync see the new device
+            url5 = BR + "/_matrix/client/v3/rooms/%s/send/m.room.message/%s" % (quote(room, safe=""), "watchtxn5")
+            st, d5 = await req(http, "PUT", url5, wtok, {"msgtype": "m.text", "body": "after-new-device"})
+            check("watch send after a new device appeared", st == 200, (st, d5))
+            await settle(bob2, rounds=3)
+            st, raw5 = await req(http, "GET", HS + "/_matrix/client/v3/rooms/%s/event/%s" % (
+                quote(room, safe=""), quote(d5.get("event_id", "x"), safe="")), bob2.access_token)
+            dec5 = bob2.decrypt_event(MegolmEvent.from_dict(dict(raw5, room_id=room))) if st == 200 else None
+            check("the other person's NEW device can read it",
+                  getattr(dec5, "source", {}).get("content", {}).get("body") == "after-new-device", dec5)
+            await bob2.close()
+
             # watch's own message comes back in its next sync decrypted
             st, s2 = await watch_sync(http, wtok, s1["next_batch"])
             got2 = bodies(s2, room)
